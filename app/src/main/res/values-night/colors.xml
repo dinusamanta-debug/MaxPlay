@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_primary">#0A0E17</color>
+    <color name="bg_surface">#121926</color>
+    <color name="bg_surface_alt">#1A2334</color>
+    <color name="bg_elevated">#1E293D</color>
+    <color name="divider">#202B3F</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+    <color name="ripple_color">#331E90FF</color>
+    <color name="chip_bg">#1B3252</color>
+</resources>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MaxPlay</string>
+    <string name="tab_folders">Folders</string>
+    <string name="tab_videos">All Videos</string>
+    <string name="tab_recent">Recent</string>
+    <string name="search_hint">Search videos or folders…</string>
+    <string name="syncing">Syncing videos…</string>
+    <string name="permission_title">Allow Video Access</string>
+    <string name="permission_desc">MaxPlay automatically scans and syncs all videos on your device—MKV, MP4, AVI, MOV, FLV, WMV, TS, HEVC and more.</string>
+    <string name="permission_button">Grant Access</string>
+    <string name="all_files_banner">Enable All Files Access to sync hidden, .mkv, .avi, .flv &amp; .srt files</string>
+    <string name="all_files_enable">Enable</string>
+    <string name="empty_title">No Videos Found</string>
+    <string name="empty_desc">Add videos to your phone or pull down to refresh.</string>
+    <string name="empty_search">No matching videos or folders found.</string>
+    <string name="recent_empty_title">No Recent Playback</string>
+    <string name="recent_empty_desc">Videos you watch will appear here so you can resume anytime.</string>
+    <string name="resume_fab_desc">Resume last video</string>
+    <string name="start_over">START OVER</string>
+</resources>

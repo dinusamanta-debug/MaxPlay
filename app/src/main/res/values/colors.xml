@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mx_blue">#1E90FF</color>
+    <color name="mx_blue_bright">#38A9FF</color>
+    <color name="mx_blue_dark">#0D6FD1</color>
+    <color name="mx_cyan">#00D4FF</color>
+    <color name="mx_amber">#FFB300</color>
+    <color name="mx_green">#22C55E</color>
+    <color name="mx_red">#EF4444</color>
+
+    <!-- Light theme colors -->
+    <color name="bg_primary">#F4F7FB</color>
+    <color name="bg_surface">#FFFFFF</color>
+    <color name="bg_surface_alt">#EBF1F8</color>
+    <color name="bg_elevated">#FFFFFF</color>
+    <color name="divider">#DCE4F0</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#52627A</color>
+    <color name="text_muted">#7C8CA4</color>
+    <color name="ripple_color">#221E90FF</color>
+    <color name="chip_bg">#E6F1FF</color>
+    <color name="badge_bg">#B3000000</color>
+    <color name="player_scrim_top">#CC000000</color>
+    <color name="player_scrim_bottom">#DD000000</color>
+    <color name="hud_bg">#CC101622</color>
+    <color name="ic_launcher_background">#0A1526</color>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+</resources>

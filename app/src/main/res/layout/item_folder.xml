@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="10dp">
+
+    <FrameLayout
+        android:layout_width="60dp"
+        android:layout_height="52dp">
+
+        <ImageView
+            android:id="@+id/imgFolderIcon"
+            android:layout_width="56dp"
+            android:layout_height="50dp"
+            android:layout_gravity="center"
+            android:contentDescription="Folder"
+            android:src="@drawable/ic_folder"
+            app:tint="@color/mx_blue" />
+
+        <TextView
+            android:id="@+id/tvFolderNewBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:background="@drawable/bg_new_badge"
+            android:fontFamily="sans-serif-medium"
+            android:paddingHorizontal="4dp"
+            android:paddingVertical="1dp"
+            android:text="NEW"
+            android:textColor="@color/white"
+            android:textSize="8.5sp"
+            android:visibility="gone"
+            tools:visibility="visible" />
+    </FrameLayout>
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tvFolderName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:maxLines="1"
+            android:textColor="@color/text_primary"
+            android:textSize="15.5sp"
+            tools:text="Movies" />
+
+        <TextView
+            android:id="@+id/tvFolderMeta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/text_secondary"
+            android:textSize="12.5sp"
+            tools:text="14 videos • 4.2 GB • 22 Dec" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvFolderCount"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_search_box"
+        android:fontFamily="sans-serif-medium"
+        android:minWidth="32dp"
+        android:gravity="center"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="4dp"
+        android:textColor="@color/mx_blue"
+        android:textSize="12sp"
+        tools:text="14" />
+
+</LinearLayout>
