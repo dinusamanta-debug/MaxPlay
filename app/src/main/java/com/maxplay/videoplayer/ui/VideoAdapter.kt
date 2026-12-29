@@ -58,11 +58,12 @@ class VideoAdapter(
         Glide.with(target)
             .load(model)
             .frame(1_500_000L)
+            .override(384, 216)
             .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
             .centerCrop()
             .placeholder(R.drawable.bg_thumbnail_placeholder)
             .error(R.drawable.ic_video_file)
-            .transition(DrawableTransitionOptions.withCrossFade(150))
+            .transition(DrawableTransitionOptions.withCrossFade(120))
             .into(target)
     }
 

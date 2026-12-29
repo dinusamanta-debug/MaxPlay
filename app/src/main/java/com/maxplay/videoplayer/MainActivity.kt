@@ -160,6 +160,9 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        binding.recyclerView.setItemViewCacheSize(20)
+        binding.recyclerView.itemAnimator = null
+
         updateViewModeIcon()
     }
 

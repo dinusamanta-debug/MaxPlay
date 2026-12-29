@@ -45,6 +45,7 @@
         <activity
             android:name=".PlayerActivity"
             android:exported="true"
+            android:hardwareAccelerated="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"

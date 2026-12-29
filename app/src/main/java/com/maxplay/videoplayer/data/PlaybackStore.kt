@@ -84,6 +84,12 @@ class PlaybackStore(context: Context) {
 
     fun getLastSubtitle(key: String): String? = prefs.getString(SUB_PREFIX + key, null)
 
+    fun isUseTextureView(): Boolean = prefs.getBoolean(KEY_USE_TEXTURE_VIEW, true)
+
+    fun setUseTextureView(useTexture: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_TEXTURE_VIEW, useTexture).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "maxplay_store"
         private const val POS_PREFIX = "pos_"
@@ -98,5 +104,6 @@ class PlaybackStore(context: Context) {
         private const val KEY_DECODER = "decoder_mode"
         private const val KEY_BRIGHTNESS = "player_brightness"
         private const val KEY_BANNER_DISMISSED = "all_files_banner_dismissed"
+        private const val KEY_USE_TEXTURE_VIEW = "use_texture_view"
     }
 }

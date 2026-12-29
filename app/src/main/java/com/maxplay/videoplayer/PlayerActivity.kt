@@ -64,13 +64,17 @@ class PlayerActivity : AppCompatActivity() {
 
     private var currentVideo: VideoItem? = null
     private var decoderMode: DecoderMode = DecoderMode.HARDWARE
+    private var useTextureView: Boolean = true
     private var aspectMode: AspectMode = AspectMode.FIT
+    private var aspectAppliedForMedia: Boolean = false
     private var playbackSpeed: Float = 1.0f
+    private var lastAppliedRate: Float = 1.0f
     private var isLocked: Boolean = false
     private var isControlsVisible: Boolean = true
     private var isMuted: Boolean = false
     private var isUserSeeking: Boolean = false
     private var inPipMode: Boolean = false
+    private var wasPlayingBeforePause: Boolean = false
     private var pendingSeekMs: Long = 0L
     private var resumeBannerShown: Boolean = false
     private var lastReportedTimeMs: Long = 0L
@@ -86,20 +90,24 @@ class PlayerActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideControlsRunnable = Runnable { hideControls() }
+    private val showBufferingRunnable = Runnable {
+        binding.progressBuffering.visibility = View.VISIBLE
+    }
     private val hideHudRunnable = Runnable {
-        binding.hudBrightness.visibility = View.GONE
-        binding.hudVolume.visibility = View.GONE
-        binding.hudCenter.visibility = View.GONE
-        binding.hudRewind.visibility = View.GONE
-        binding.hudForward.visibility = View.GONE
+        fadeOut(binding.hudBrightness)
+        fadeOut(binding.hudVolume)
+        fadeOut(binding.hudCenter)
+        fadeOut(binding.hudRewind)
+        fadeOut(binding.hudForward)
         doubleTapAccumMs = 0L
         lastDoubleTapSide = 0
     }
     private val hideResumeBannerRunnable = Runnable {
-        binding.bannerResume.visibility = View.GONE
+        fadeOut(binding.bannerResume)
     }
     private val sleepTimerRunnable = Runnable {
         mediaPlayer?.pause()
+        binding.btnPlayPause.setImageResource(R.drawable.ic_play)
         Toast.makeText(this, "Sleep timer finished — paused", Toast.LENGTH_SHORT).show()
     }
 
@@ -133,7 +141,10 @@ class PlayerActivity : AppCompatActivity() {
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                mediaPlayer?.pause()
+                if (mediaPlayer?.isPlaying == true) {
+                    mediaPlayer?.pause()
+                    binding.btnPlayPause.setImageResource(R.drawable.ic_play)
+                }
             }
         }
     }
@@ -143,18 +154,21 @@ class PlayerActivity : AppCompatActivity() {
             AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 if (mediaPlayer?.isPlaying == true) {
                     mediaPlayer?.pause()
+                    binding.btnPlayPause.setImageResource(R.drawable.ic_play)
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                mediaPlayer?.volume = (virtualVolumePercent * 0.3f).roundToInt()
+                mediaPlayer?.volume = (effectiveVlcVolume() * 0.3f).roundToInt()
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 if (!isMuted) {
-                    mediaPlayer?.volume = virtualVolumePercent.coerceIn(0, 200)
+                    mediaPlayer?.volume = effectiveVlcVolume()
                 }
             }
         }
     }
+
+    private fun effectiveVlcVolume(): Int = if (virtualVolumePercent > 100) virtualVolumePercent else 100
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -166,6 +180,7 @@ class PlayerActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
         decoderMode = store.getDecoderMode()
+        useTextureView = store.isUseTextureView()
         setupBrightnessInitial()
         setupVirtualVolumeInitial()
         hideSystemBars()
@@ -225,20 +240,47 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun initLibVLC() {
         val options = arrayListOf(
-            "--no-drop-late-frames",
-            "--no-skip-frames",
-            "--network-caching=1500",
-            "--file-caching=500",
+            "--drop-late-frames",
+            "--skip-frames",
+            "--file-caching=1000",
+            "--network-caching=2000",
+            "--clock-jitter=0",
+            "--clock-synchro=0",
+            "--avcodec-threads=0",
             "--avcodec-fast",
             "--sub-autodetect-file",
             "--freetype-rel-fontsize=18",
-            "--subsdec-encoding=UTF-8",
-            "--android-display-chroma=RV32"
+            "--subsdec-encoding=UTF-8"
         )
         libVLC = LibVLC(this, options)
         mediaPlayer = MediaPlayer(libVLC).also { player ->
-            player.attachViews(binding.vlcVideoLayout, null, true, false)
+            // TextureView keeps the last rendered frame visible on pause/seek/overlay fades
+            // (eliminating the SurfaceView black-screen flash on many Android devices).
+            player.attachViews(binding.vlcVideoLayout, null, true, useTextureView)
             player.setEventListener(playerEventListener)
+        }
+    }
+
+    private fun rebuildPlayerKeepingPosition(newUseTextureView: Boolean) {
+        val savedPos = lastReportedTimeMs
+        val item = currentVideo
+        val wasPlaying = mediaPlayer?.isPlaying == true
+        useTextureView = newUseTextureView
+        store.setUseTextureView(newUseTextureView)
+
+        mediaPlayer?.let {
+            it.setEventListener(null)
+            it.stop()
+            it.detachViews()
+            it.release()
+        }
+        libVLC?.release()
+        mediaPlayer = null
+        libVLC = null
+
+        initLibVLC()
+        if (item != null) {
+            loadVideo(item, startFromBeginning = true, overrideStartMs = savedPos, autoPlay = wasPlaying)
         }
     }
 
@@ -246,44 +288,61 @@ class PlayerActivity : AppCompatActivity() {
         runOnUiThread {
             when (event.type) {
                 MediaPlayer.Event.Opening -> {
-                    binding.progressBuffering.visibility = View.VISIBLE
+                    scheduleShowBuffering()
                 }
                 MediaPlayer.Event.Buffering -> {
-                    binding.progressBuffering.visibility =
-                        if (event.buffering < 100f) View.VISIBLE else View.GONE
+                    if (event.buffering < 100f) {
+                        scheduleShowBuffering()
+                    } else {
+                        hideBuffering()
+                    }
                 }
                 MediaPlayer.Event.Playing -> {
-                    binding.progressBuffering.visibility = View.GONE
+                    hideBuffering()
                     binding.btnPlayPause.setImageResource(R.drawable.ic_pause)
                     binding.playerRoot.keepScreenOn = true
                     if (pendingSeekMs > 0L) {
                         val target = pendingSeekMs
                         pendingSeekMs = 0L
                         mediaPlayer?.time = target
+                        lastReportedTimeMs = target
                         if (!resumeBannerShown) {
                             resumeBannerShown = true
                             showResumeBanner(target)
                         }
                     }
+                    // Keep LibVLC volume at 100% unless user boosted above 100%
                     if (!isMuted) {
-                        mediaPlayer?.volume = virtualVolumePercent.coerceIn(0, 200)
+                        mediaPlayer?.volume = effectiveVlcVolume()
                     }
-                    mediaPlayer?.rate = playbackSpeed
-                    applyAspectMode(aspectMode, showToast = false)
+                    // Only apply playback rate if changed to avoid A/V clock reset on unpause
+                    if (abs(lastAppliedRate - playbackSpeed) > 0.01f) {
+                        mediaPlayer?.rate = playbackSpeed
+                        lastAppliedRate = playbackSpeed
+                    }
+                    // Only apply aspect mode once per loaded video to prevent surface flash on unpause
+                    if (!aspectAppliedForMedia) {
+                        aspectAppliedForMedia = true
+                        applyAspectMode(aspectMode, showToast = false)
+                    }
                     scheduleAutoHide()
                 }
                 MediaPlayer.Event.Paused -> {
+                    hideBuffering()
                     binding.btnPlayPause.setImageResource(R.drawable.ic_play)
                     binding.playerRoot.keepScreenOn = false
+                    uiHandler.removeCallbacks(hideControlsRunnable)
                     saveCurrentProgress()
                 }
                 MediaPlayer.Event.Stopped -> {
+                    hideBuffering()
                     binding.btnPlayPause.setImageResource(R.drawable.ic_play)
+                    binding.playerRoot.keepScreenOn = false
                 }
                 MediaPlayer.Event.TimeChanged -> {
                     val time = event.timeChanged
                     lastReportedTimeMs = time
-                    if (!isUserSeeking) {
+                    if (!isUserSeeking && !binding.seekBar.isPressed) {
                         updateProgressUi(time, lastReportedLengthMs)
                     }
                 }
@@ -295,6 +354,7 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
                 MediaPlayer.Event.EndReached -> {
+                    hideBuffering()
                     currentVideo?.let {
                         store.savePosition(it.stableKey, 0L, lastReportedLengthMs, it.title)
                     }
@@ -304,7 +364,7 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
                 MediaPlayer.Event.EncounteredError -> {
-                    binding.progressBuffering.visibility = View.GONE
+                    hideBuffering()
                     // Automatic MX-style fallback to Software decoder if HW fails!
                     if (decoderMode != DecoderMode.SOFTWARE && currentVideo != null) {
                         val fallbackPos = lastReportedTimeMs
@@ -320,16 +380,29 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun scheduleShowBuffering() {
+        uiHandler.removeCallbacks(showBufferingRunnable)
+        uiHandler.postDelayed(showBufferingRunnable, 250L)
+    }
+
+    private fun hideBuffering() {
+        uiHandler.removeCallbacks(showBufferingRunnable)
+        binding.progressBuffering.visibility = View.GONE
+    }
+
     private fun loadVideo(
         item: VideoItem,
         startFromBeginning: Boolean,
-        overrideStartMs: Long = -1L
+        overrideStartMs: Long = -1L,
+        autoPlay: Boolean = true
     ) {
         val vlc = libVLC ?: return
         val player = mediaPlayer ?: return
 
         currentVideo = item
         resumeBannerShown = false
+        aspectAppliedForMedia = false
+        lastAppliedRate = 1.0f
         subtitleDelayUs = 0L
         audioDelayUs = 0L
         lastReportedTimeMs = 0L
@@ -342,7 +415,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvTotalTime.text = FormatUtils.formatDuration(item.durationMs)
         binding.seekBar.progress = 0
         binding.bannerResume.visibility = View.GONE
-        binding.progressBuffering.visibility = View.VISIBLE
+        scheduleShowBuffering()
 
         val hasPrev = PlaylistHolder.currentIndex > 0
         val hasNext = PlaylistHolder.currentIndex < PlaylistHolder.currentQueue.lastIndex
@@ -381,7 +454,12 @@ class PlayerActivity : AppCompatActivity() {
 
         player.media = media
         media.release()
-        player.play()
+        if (autoPlay) {
+            player.play()
+        } else {
+            hideBuffering()
+            binding.btnPlayPause.setImageResource(R.drawable.ic_play)
+        }
 
         showControls()
     }
@@ -522,7 +600,7 @@ class PlayerActivity : AppCompatActivity() {
                 when {
                     e.x < width * 0.35f -> performDoubleTapSeek(-10_000L, side = -1)
                     e.x > width * 0.65f -> performDoubleTapSeek(10_000L, side = 1)
-                    else -> togglePlayPause()
+                    else -> togglePlayPause(showFlash = true)
                 }
                 return true
             }
@@ -663,11 +741,11 @@ class PlayerActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(hideHudRunnable)
         if (side < 0) {
             binding.hudForward.visibility = View.GONE
-            binding.hudRewind.visibility = View.VISIBLE
+            fadeIn(binding.hudRewind, 110L)
             binding.tvRewindLabel.text = "${doubleTapAccumMs / 1000L}s"
         } else {
             binding.hudRewind.visibility = View.GONE
-            binding.hudForward.visibility = View.VISIBLE
+            fadeIn(binding.hudForward, 110L)
             binding.tvForwardLabel.text = "+${doubleTapAccumMs / 1000L}s"
         }
         uiHandler.postDelayed(hideHudRunnable, 900)
@@ -712,11 +790,33 @@ class PlayerActivity : AppCompatActivity() {
         mediaPlayer?.volume = if (isMuted) 0 else vlcVol
     }
 
+    private fun fadeIn(view: View, durationMs: Long = 160L) {
+        view.animate().cancel()
+        if (view.visibility != View.VISIBLE) {
+            view.alpha = 0f
+            view.visibility = View.VISIBLE
+        }
+        view.animate().alpha(1f).setDuration(durationMs).start()
+    }
+
+    private fun fadeOut(view: View, durationMs: Long = 180L) {
+        view.animate().cancel()
+        if (view.visibility != View.VISIBLE) return
+        view.animate()
+            .alpha(0f)
+            .setDuration(durationMs)
+            .withEndAction {
+                view.visibility = View.GONE
+                view.alpha = 1f
+            }
+            .start()
+    }
+
     private fun showBrightnessHud(value: Float) {
         uiHandler.removeCallbacks(hideHudRunnable)
         binding.hudVolume.visibility = View.GONE
         binding.hudCenter.visibility = View.GONE
-        binding.hudBrightness.visibility = View.VISIBLE
+        fadeIn(binding.hudBrightness, 120L)
         val pct = (value * 100f).roundToInt()
         binding.tvBrightnessValue.text = "$pct%"
         val maxBarPx = (110f * resources.displayMetrics.density)
@@ -730,7 +830,7 @@ class PlayerActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(hideHudRunnable)
         binding.hudBrightness.visibility = View.GONE
         binding.hudCenter.visibility = View.GONE
-        binding.hudVolume.visibility = View.VISIBLE
+        fadeIn(binding.hudVolume, 120L)
         binding.tvVolumeValue.text = "$percent%"
         binding.imgVolumeHud.setImageResource(if (percent == 0) R.drawable.ic_volume_off else R.drawable.ic_volume)
         val maxBarPx = (110f * resources.displayMetrics.density)
@@ -748,7 +848,7 @@ class PlayerActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(hideHudRunnable)
         binding.hudBrightness.visibility = View.GONE
         binding.hudVolume.visibility = View.GONE
-        binding.hudCenter.visibility = View.VISIBLE
+        fadeIn(binding.hudCenter, 120L)
         binding.tvCenterHudPrimary.text = primary
         binding.tvCenterHudSecondary.text = secondary
         binding.tvCenterHudSecondary.visibility = if (secondary.isBlank()) View.GONE else View.VISIBLE
@@ -757,7 +857,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showResumeBanner(posMs: Long) {
         binding.tvResumeInfo.text = "Resumed from ${FormatUtils.formatDuration(posMs)}"
-        binding.bannerResume.visibility = View.VISIBLE
+        fadeIn(binding.bannerResume, 180L)
         uiHandler.removeCallbacks(hideResumeBannerRunnable)
         uiHandler.postDelayed(hideResumeBannerRunnable, 5000)
     }
@@ -795,13 +895,26 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun togglePlayPause() {
+    private fun togglePlayPause(showFlash: Boolean = false) {
         val player = mediaPlayer ?: return
+        binding.btnPlayPause.animate().cancel()
+        binding.btnPlayPause.scaleX = 0.86f
+        binding.btnPlayPause.scaleY = 0.86f
+        binding.btnPlayPause.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
+
         if (player.isPlaying) {
+            binding.btnPlayPause.setImageResource(R.drawable.ic_play)
+            binding.playerRoot.keepScreenOn = false
+            uiHandler.removeCallbacks(hideControlsRunnable)
             player.pause()
+            if (showFlash) showCenterHud("Paused", "")
         } else {
+            binding.btnPlayPause.setImageResource(R.drawable.ic_pause)
+            binding.playerRoot.keepScreenOn = true
             requestAudioFocus()
             player.play()
+            if (showFlash) showCenterHud("Playing", "")
+            scheduleAutoHide()
         }
     }
 
@@ -958,6 +1071,7 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle("Playback Speed")
             .setSingleChoiceItems(labels, checked) { dialog, which ->
                 playbackSpeed = speeds[which]
+                lastAppliedRate = playbackSpeed
                 mediaPlayer?.rate = playbackSpeed
                 binding.tvSpeedLabel.text = "${playbackSpeed}x"
                 showCenterHud("${playbackSpeed}x", "Speed")
@@ -988,7 +1102,15 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showPlayerMoreDialog() {
         val item = currentVideo ?: return
-        val options = arrayOf("Aspect Ratio (${aspectMode.label})", "Decoder (${decoderMode.fullLabel})", "Playback Speed (${playbackSpeed}x)", "Video Properties", "Picture-in-Picture")
+        val renderLabel = if (useTextureView) "Smooth (TextureView)" else "Surface (SurfaceView)"
+        val options = arrayOf(
+            "Aspect Ratio (${aspectMode.label})",
+            "Decoder (${decoderMode.fullLabel})",
+            "Render Mode ($renderLabel)",
+            "Playback Speed (${playbackSpeed}x)",
+            "Video Properties",
+            "Picture-in-Picture"
+        )
         MaterialAlertDialogBuilder(this)
             .setTitle(item.title)
             .setItems(options) { _, which ->
@@ -998,8 +1120,14 @@ class PlayerActivity : AppCompatActivity() {
                         applyAspectMode(aspectMode, showToast = true)
                     }
                     1 -> binding.btnDecoder.performClick()
-                    2 -> showSpeedDialog()
-                    3 -> {
+                    2 -> {
+                        val nextTexture = !useTextureView
+                        val label = if (nextTexture) "Smooth Mode (TextureView)" else "Surface Mode (SurfaceView)"
+                        showCenterHud("Render Mode", label)
+                        rebuildPlayerKeepingPosition(nextTexture)
+                    }
+                    3 -> showSpeedDialog()
+                    4 -> {
                         val info = buildString {
                             appendLine("File: ${item.fileName}")
                             appendLine("Format: ${item.extension.uppercase(Locale.US)}")
@@ -1013,6 +1141,7 @@ class PlayerActivity : AppCompatActivity() {
                                 appendLine("Size: ${FormatUtils.formatSize(item.sizeBytes)}")
                             }
                             appendLine("Decoder: ${decoderMode.fullLabel}")
+                            appendLine("Render: $renderLabel")
                             appendLine("Volume: $virtualVolumePercent%")
                             if (item.path.isNotBlank()) appendLine("Path: ${item.path}")
                         }
@@ -1022,7 +1151,7 @@ class PlayerActivity : AppCompatActivity() {
                             .setPositiveButton("OK", null)
                             .show()
                     }
-                    4 -> enterPipIfSupported()
+                    5 -> enterPipIfSupported()
                 }
             }
             .show()
@@ -1094,15 +1223,14 @@ class PlayerActivity : AppCompatActivity() {
     private fun showControls() {
         if (inPipMode || isLocked) return
         isControlsVisible = true
-        binding.controlsOverlay.visibility = View.VISIBLE
+        fadeIn(binding.controlsOverlay, 160L)
         scheduleAutoHide()
     }
 
     private fun hideControls() {
         if (isUserSeeking) return
         isControlsVisible = false
-        binding.controlsOverlay.visibility = View.GONE
-        hideSystemBars()
+        fadeOut(binding.controlsOverlay, 200L)
     }
 
     private fun scheduleAutoHide() {
@@ -1110,6 +1238,18 @@ class PlayerActivity : AppCompatActivity() {
         if (mediaPlayer?.isPlaying == true) {
             uiHandler.postDelayed(hideControlsRunnable, AUTO_HIDE_DELAY_MS)
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !inPipMode) {
+            hideSystemBars()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        mediaPlayer?.updateVideoSurfaces()
     }
 
     private fun hideSystemBars() {
@@ -1193,15 +1333,33 @@ class PlayerActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         saveCurrentProgress()
-        if (!inPipMode) {
+        wasPlayingBeforePause = mediaPlayer?.isPlaying == true
+        if (!inPipMode && wasPlayingBeforePause) {
             mediaPlayer?.pause()
+            binding.btnPlayPause.setImageResource(R.drawable.ic_play)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        if (!inPipMode) {
+            mediaPlayer?.updateVideoSurfaces()
+            if (wasPlayingBeforePause && currentVideo != null) {
+                wasPlayingBeforePause = false
+                requestAudioFocus()
+                mediaPlayer?.play()
+            }
         }
     }
 
     override fun onStop() {
         super.onStop()
         saveCurrentProgress()
-        mediaPlayer?.pause()
+        if (!inPipMode && mediaPlayer?.isPlaying == true) {
+            mediaPlayer?.pause()
+            binding.btnPlayPause.setImageResource(R.drawable.ic_play)
+        }
     }
 
     override fun onDestroy() {
@@ -1211,6 +1369,7 @@ class PlayerActivity : AppCompatActivity() {
         runCatching { unregisterReceiver(becomingNoisyReceiver) }
         abandonAudioFocus()
         mediaPlayer?.let {
+            it.setEventListener(null)
             it.stop()
             it.detachViews()
             it.release()
