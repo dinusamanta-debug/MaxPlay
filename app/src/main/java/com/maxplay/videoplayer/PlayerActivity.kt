@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Rational
 import android.view.GestureDetector
@@ -36,12 +37,15 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.maxplay.videoplayer.data.AspectMode
 import com.maxplay.videoplayer.data.DecoderMode
+import com.maxplay.videoplayer.data.EqualizerSettings
 import com.maxplay.videoplayer.data.FormatUtils
 import com.maxplay.videoplayer.data.PlaybackStore
 import com.maxplay.videoplayer.data.PlaylistHolder
+import com.maxplay.videoplayer.data.SubtitleStyleSettings
 import com.maxplay.videoplayer.data.VideoItem
 import com.maxplay.videoplayer.data.VideoRepository
 import com.maxplay.videoplayer.databinding.ActivityPlayerBinding
+import com.maxplay.videoplayer.ui.PlayerDialogs
 import com.maxplay.videoplayer.ui.QueueAdapter
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -61,10 +65,14 @@ class PlayerActivity : AppCompatActivity() {
 
     private var libVLC: LibVLC? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var activePfd: ParcelFileDescriptor? = null
 
     private var currentVideo: VideoItem? = null
     private var decoderMode: DecoderMode = DecoderMode.HARDWARE
     private var useTextureView: Boolean = true
+    private var largeFileBoostEnabled: Boolean = true
+    private var equalizerSettings: EqualizerSettings = EqualizerSettings()
+    private var subtitleStyle: SubtitleStyleSettings = SubtitleStyleSettings()
     private var aspectMode: AspectMode = AspectMode.FIT
     private var aspectAppliedForMedia: Boolean = false
     private var playbackSpeed: Float = 1.0f
@@ -181,6 +189,9 @@ class PlayerActivity : AppCompatActivity() {
 
         decoderMode = store.getDecoderMode()
         useTextureView = store.isUseTextureView()
+        largeFileBoostEnabled = store.isLargeFileBoostEnabled()
+        equalizerSettings = store.getEqualizerSettings()
+        subtitleStyle = store.getSubtitleStyle()
         setupBrightnessInitial()
         setupVirtualVolumeInitial()
         hideSystemBars()
@@ -242,16 +253,18 @@ class PlayerActivity : AppCompatActivity() {
         val options = arrayListOf(
             "--drop-late-frames",
             "--skip-frames",
-            "--file-caching=1000",
-            "--network-caching=2000",
+            "--file-caching=2000",
+            "--disc-caching=2500",
+            "--network-caching=2500",
+            "--sout-mux-caching=1500",
             "--clock-jitter=0",
             "--clock-synchro=0",
             "--avcodec-threads=0",
             "--avcodec-fast",
             "--sub-autodetect-file",
-            "--freetype-rel-fontsize=18",
             "--subsdec-encoding=UTF-8"
         )
+        options.addAll(subtitleStyle.toVlcOptions())
         libVLC = LibVLC(this, options)
         mediaPlayer = MediaPlayer(libVLC).also { player ->
             // TextureView keeps the last rendered frame visible on pause/seek/overlay fades
@@ -259,6 +272,27 @@ class PlayerActivity : AppCompatActivity() {
             player.attachViews(binding.vlcVideoLayout, null, true, useTextureView)
             player.setEventListener(playerEventListener)
         }
+        applyEqualizer(equalizerSettings)
+    }
+
+    private fun applyEqualizer(settings: EqualizerSettings) {
+        val player = mediaPlayer ?: return
+        if (!settings.enabled) {
+            player.setEqualizer(null)
+            return
+        }
+        val eq = MediaPlayer.Equalizer.create()
+        eq.setPreAmp(settings.preAmp.coerceIn(-20f, 20f))
+        val bandCount = minOf(MediaPlayer.Equalizer.getBandCount(), settings.bands.size)
+        for (i in 0 until bandCount) {
+            eq.setAmp(i, settings.bands[i].coerceIn(-20f, 20f))
+        }
+        player.setEqualizer(eq)
+    }
+
+    private fun closeActivePfd() {
+        runCatching { activePfd?.close() }
+        activePfd = null
     }
 
     private fun rebuildPlayerKeepingPosition(newUseTextureView: Boolean) {
@@ -274,6 +308,7 @@ class PlayerActivity : AppCompatActivity() {
             it.detachViews()
             it.release()
         }
+        closeActivePfd()
         libVLC?.release()
         mediaPlayer = null
         libVLC = null
@@ -436,12 +471,37 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         requestAudioFocus()
+        closeActivePfd()
 
-        val media = if (item.path.isNotBlank() && File(item.path).exists()) {
-            Media(vlc, item.path)
-        } else {
-            Media(vlc, item.contentUri)
+        val directFile = if (item.path.isNotBlank()) File(item.path) else null
+        val media = when {
+            directFile != null && directFile.exists() && directFile.canRead() -> {
+                Media(vlc, item.path)
+            }
+            item.contentUri.scheme == "content" -> {
+                val pfd = runCatching { contentResolver.openFileDescriptor(item.contentUri, "r") }.getOrNull()
+                if (pfd != null) {
+                    activePfd = pfd
+                    // True 64-bit kernel FileDescriptor random-access seeking (critical for 100 GB+ files)
+                    Media(vlc, pfd.fileDescriptor)
+                } else {
+                    Media(vlc, item.contentUri)
+                }
+            }
+            else -> Media(vlc, item.contentUri)
         }
+
+        // High-bitrate / 100GB+ remux optimization
+        val isLargeFile = item.sizeBytes >= LARGE_FILE_THRESHOLD_BYTES
+        if (largeFileBoostEnabled && isLargeFile) {
+            media.addOption(":file-caching=3500")
+            media.addOption(":disc-caching=3500")
+            media.addOption(":avcodec-skiploopfilter=1")
+            media.addOption(":avcodec-threads=0")
+        } else {
+            media.addOption(":file-caching=1500")
+        }
+        media.addOption(":audio-time-stretch")
 
         when (decoderMode) {
             DecoderMode.HARDWARE -> media.setHWDecoderEnabled(true, false)
@@ -454,6 +514,7 @@ class PlayerActivity : AppCompatActivity() {
 
         player.media = media
         media.release()
+        applyEqualizer(equalizerSettings)
         if (autoPlay) {
             player.play()
         } else {
@@ -523,10 +584,14 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.btnMute.setOnClickListener {
             isMuted = !isMuted
-            mediaPlayer?.volume = if (isMuted) 0 else virtualVolumePercent.coerceIn(0, 200)
+            mediaPlayer?.volume = if (isMuted) 0 else effectiveVlcVolume()
             binding.btnMute.setImageResource(if (isMuted) R.drawable.ic_volume_off else R.drawable.ic_volume)
             showCenterHud(if (isMuted) "Muted" else "Unmuted", "${if (isMuted) 0 else virtualVolumePercent}%")
             scheduleAutoHide()
+        }
+
+        binding.btnEqualizer.setOnClickListener {
+            showEqualizerDialog()
         }
 
         binding.btnPip.setOnClickListener { enterPipIfSupported() }
@@ -553,7 +618,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser && lastReportedLengthMs > 0L) {
-                    val targetMs = (progress.toLong() * lastReportedLengthMs) / 1000L
+                    val targetMs = (progress.toLong() * lastReportedLengthMs) / SEEK_BAR_MAX.toLong()
                     binding.tvCurrentTime.text = FormatUtils.formatDuration(targetMs)
                     showCenterHud(
                         FormatUtils.formatDuration(targetMs),
@@ -570,7 +635,7 @@ class PlayerActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 isUserSeeking = false
                 if (lastReportedLengthMs > 0L) {
-                    val targetMs = ((seekBar?.progress ?: 0).toLong() * lastReportedLengthMs) / 1000L
+                    val targetMs = ((seekBar?.progress ?: 0).toLong() * lastReportedLengthMs) / SEEK_BAR_MAX.toLong()
                     mediaPlayer?.time = targetMs
                     lastReportedTimeMs = targetMs
                 }
@@ -1027,6 +1092,8 @@ class PlayerActivity : AppCompatActivity() {
         }
         val loadFileIdx = labels.size
         labels.add("Load subtitle file (.srt / .ass / .vtt)…")
+        val styleIdx = labels.size
+        labels.add("Subtitle Style (Size / Color / Background)…")
         val delayIdx = labels.size
         labels.add("Adjust Subtitle Sync (${subtitleDelayUs / 1000L} ms)")
 
@@ -1038,6 +1105,7 @@ class PlayerActivity : AppCompatActivity() {
                 dialog.dismiss()
                 when (which) {
                     loadFileIdx -> subtitlePickerLauncher.launch(arrayOf("*/*"))
+                    styleIdx -> showSubtitleStyleDialog()
                     delayIdx -> showSubtitleDelayDialog()
                     else -> {
                         player.setSpuTrack(ids[which])
@@ -1047,6 +1115,23 @@ class PlayerActivity : AppCompatActivity() {
             }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun showEqualizerDialog() {
+        PlayerDialogs.showEqualizerSheet(this, equalizerSettings) { updated ->
+            equalizerSettings = updated
+            store.saveEqualizerSettings(updated)
+            applyEqualizer(updated)
+        }
+    }
+
+    private fun showSubtitleStyleDialog() {
+        PlayerDialogs.showSubtitleStyleSheet(this, subtitleStyle) { updated ->
+            subtitleStyle = updated
+            store.saveSubtitleStyle(updated)
+            showCenterHud("Subtitle Style", "Applied")
+            rebuildPlayerKeepingPosition(useTextureView)
+        }
     }
 
     private fun showSubtitleDelayDialog() {
@@ -1103,7 +1188,12 @@ class PlayerActivity : AppCompatActivity() {
     private fun showPlayerMoreDialog() {
         val item = currentVideo ?: return
         val renderLabel = if (useTextureView) "Smooth (TextureView)" else "Surface (SurfaceView)"
+        val eqLabel = if (equalizerSettings.enabled) "ON — ${equalizerSettings.presetName}" else "OFF"
+        val boostLabel = if (largeFileBoostEnabled) "ON" else "OFF"
         val options = arrayOf(
+            "Audio Equalizer & Boost ($eqLabel)",
+            "Subtitle Style (Size / Color / BG)…",
+            "100GB+ Large File Boost ($boostLabel)",
             "Aspect Ratio (${aspectMode.label})",
             "Decoder (${decoderMode.fullLabel})",
             "Render Mode ($renderLabel)",
@@ -1115,19 +1205,30 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle(item.title)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
+                    0 -> showEqualizerDialog()
+                    1 -> showSubtitleStyleDialog()
+                    2 -> {
+                        largeFileBoostEnabled = !largeFileBoostEnabled
+                        store.setLargeFileBoostEnabled(largeFileBoostEnabled)
+                        val status = if (largeFileBoostEnabled) "ON" else "OFF"
+                        showCenterHud("100GB+ Boost", status)
+                        if (item.sizeBytes >= LARGE_FILE_THRESHOLD_BYTES) {
+                            rebuildPlayerKeepingPosition(useTextureView)
+                        }
+                    }
+                    3 -> {
                         aspectMode = aspectMode.next()
                         applyAspectMode(aspectMode, showToast = true)
                     }
-                    1 -> binding.btnDecoder.performClick()
-                    2 -> {
+                    4 -> binding.btnDecoder.performClick()
+                    5 -> {
                         val nextTexture = !useTextureView
                         val label = if (nextTexture) "Smooth Mode (TextureView)" else "Surface Mode (SurfaceView)"
                         showCenterHud("Render Mode", label)
                         rebuildPlayerKeepingPosition(nextTexture)
                     }
-                    3 -> showSpeedDialog()
-                    4 -> {
+                    6 -> showSpeedDialog()
+                    7 -> {
                         val info = buildString {
                             appendLine("File: ${item.fileName}")
                             appendLine("Format: ${item.extension.uppercase(Locale.US)}")
@@ -1142,6 +1243,8 @@ class PlayerActivity : AppCompatActivity() {
                             }
                             appendLine("Decoder: ${decoderMode.fullLabel}")
                             appendLine("Render: $renderLabel")
+                            appendLine("100GB+ Boost: $boostLabel${if (item.sizeBytes >= LARGE_FILE_THRESHOLD_BYTES) " (Active)" else ""}")
+                            appendLine("Equalizer: $eqLabel")
                             appendLine("Volume: $virtualVolumePercent%")
                             if (item.path.isNotBlank()) appendLine("Path: ${item.path}")
                         }
@@ -1151,7 +1254,7 @@ class PlayerActivity : AppCompatActivity() {
                             .setPositiveButton("OK", null)
                             .show()
                     }
-                    5 -> enterPipIfSupported()
+                    8 -> enterPipIfSupported()
                 }
             }
             .show()
@@ -1215,7 +1318,9 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvCurrentTime.text = FormatUtils.formatDuration(timeMs)
         if (lengthMs > 0L) {
             binding.tvTotalTime.text = FormatUtils.formatDuration(lengthMs)
-            val progress = ((timeMs.toDouble() / lengthMs.toDouble()) * 1000.0).toInt().coerceIn(0, 1000)
+            val progress = ((timeMs.toDouble() / lengthMs.toDouble()) * SEEK_BAR_MAX.toDouble())
+                .toInt()
+                .coerceIn(0, SEEK_BAR_MAX)
             binding.seekBar.progress = progress
         }
     }
@@ -1374,6 +1479,7 @@ class PlayerActivity : AppCompatActivity() {
             it.detachViews()
             it.release()
         }
+        closeActivePfd()
         libVLC?.release()
         mediaPlayer = null
         libVLC = null
@@ -1382,6 +1488,8 @@ class PlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_START_FROM_BEGINNING = "extra_start_from_beginning"
         private const val AUTO_HIDE_DELAY_MS = 3500L
+        private const val SEEK_BAR_MAX = 10000
+        private const val LARGE_FILE_THRESHOLD_BYTES = 4L * 1024L * 1024L * 1024L
         private const val ORIENTATION_AUTO = 0
         private const val ORIENTATION_LANDSCAPE = 1
         private const val ORIENTATION_PORTRAIT = 2

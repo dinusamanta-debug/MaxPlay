@@ -181,8 +181,8 @@ class VideoRepository(
                         var durMs = 0L
                         var w = 0
                         var h = 0
-                        // Only read metadata cheaply if file isn't huge scan bottleneck; fallback to LibVLC on play
-                        if (target.size < 250) {
+                        // Skip slow MediaMetadataRetriever on huge (>500 MB) files; LibVLC reads headers on play
+                        if (target.size < 250 && child.length() < 500L * 1024L * 1024L) {
                             runCatching {
                                 val mmr = MediaMetadataRetriever()
                                 mmr.setDataSource(child.absolutePath)

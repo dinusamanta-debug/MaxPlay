@@ -59,6 +59,7 @@ class VideoAdapter(
             .load(model)
             .frame(1_500_000L)
             .override(384, 216)
+            .timeout(4000)
             .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
             .centerCrop()
             .placeholder(R.drawable.bg_thumbnail_placeholder)

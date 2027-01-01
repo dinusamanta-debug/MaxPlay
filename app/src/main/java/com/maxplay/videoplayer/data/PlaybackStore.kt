@@ -90,6 +90,60 @@ class PlaybackStore(context: Context) {
         prefs.edit().putBoolean(KEY_USE_TEXTURE_VIEW, useTexture).apply()
     }
 
+    fun isLargeFileBoostEnabled(): Boolean = prefs.getBoolean(KEY_LARGE_FILE_BOOST, true)
+
+    fun setLargeFileBoostEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LARGE_FILE_BOOST, enabled).apply()
+    }
+
+    fun getEqualizerSettings(): EqualizerSettings {
+        val enabled = prefs.getBoolean(KEY_EQ_ENABLED, false)
+        val preset = prefs.getString(KEY_EQ_PRESET, "Flat") ?: "Flat"
+        val preAmp = prefs.getFloat(KEY_EQ_PREAMP, 0f).coerceIn(-20f, 20f)
+        val rawBands = prefs.getString(KEY_EQ_BANDS, null)
+        val bands = if (!rawBands.isNullOrBlank()) {
+            val parsed = rawBands.split(",").mapNotNull { it.toFloatOrNull()?.coerceIn(-20f, 20f) }
+            if (parsed.size == EqualizerSettings.BAND_COUNT) parsed else List(EqualizerSettings.BAND_COUNT) { 0f }
+        } else {
+            List(EqualizerSettings.BAND_COUNT) { 0f }
+        }
+        return EqualizerSettings(enabled, preset, preAmp, bands)
+    }
+
+    fun saveEqualizerSettings(settings: EqualizerSettings) {
+        val bandsCsv = settings.bands.joinToString(",")
+        prefs.edit()
+            .putBoolean(KEY_EQ_ENABLED, settings.enabled)
+            .putString(KEY_EQ_PRESET, settings.presetName)
+            .putFloat(KEY_EQ_PREAMP, settings.preAmp.coerceIn(-20f, 20f))
+            .putString(KEY_EQ_BANDS, bandsCsv)
+            .apply()
+    }
+
+    fun getSubtitleStyle(): SubtitleStyleSettings {
+        return SubtitleStyleSettings(
+            relFontSize = prefs.getInt(KEY_SUB_REL_SIZE, 18),
+            colorRgb = prefs.getInt(KEY_SUB_COLOR, 0xFFFFFF),
+            bgColorRgb = prefs.getInt(KEY_SUB_BG_COLOR, 0x000000),
+            bgOpacity = prefs.getInt(KEY_SUB_BG_OPACITY, 120),
+            bold = prefs.getBoolean(KEY_SUB_BOLD, false),
+            outlineThickness = prefs.getInt(KEY_SUB_OUTLINE, 4),
+            marginPx = prefs.getInt(KEY_SUB_MARGIN, 24)
+        )
+    }
+
+    fun saveSubtitleStyle(style: SubtitleStyleSettings) {
+        prefs.edit()
+            .putInt(KEY_SUB_REL_SIZE, style.relFontSize)
+            .putInt(KEY_SUB_COLOR, style.colorRgb)
+            .putInt(KEY_SUB_BG_COLOR, style.bgColorRgb)
+            .putInt(KEY_SUB_BG_OPACITY, style.bgOpacity)
+            .putBoolean(KEY_SUB_BOLD, style.bold)
+            .putInt(KEY_SUB_OUTLINE, style.outlineThickness)
+            .putInt(KEY_SUB_MARGIN, style.marginPx)
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "maxplay_store"
         private const val POS_PREFIX = "pos_"
@@ -105,5 +159,17 @@ class PlaybackStore(context: Context) {
         private const val KEY_BRIGHTNESS = "player_brightness"
         private const val KEY_BANNER_DISMISSED = "all_files_banner_dismissed"
         private const val KEY_USE_TEXTURE_VIEW = "use_texture_view"
+        private const val KEY_LARGE_FILE_BOOST = "large_file_boost"
+        private const val KEY_EQ_ENABLED = "eq_enabled"
+        private const val KEY_EQ_PRESET = "eq_preset"
+        private const val KEY_EQ_PREAMP = "eq_preamp"
+        private const val KEY_EQ_BANDS = "eq_bands"
+        private const val KEY_SUB_REL_SIZE = "sub_rel_size"
+        private const val KEY_SUB_COLOR = "sub_color"
+        private const val KEY_SUB_BG_COLOR = "sub_bg_color"
+        private const val KEY_SUB_BG_OPACITY = "sub_bg_opacity"
+        private const val KEY_SUB_BOLD = "sub_bold"
+        private const val KEY_SUB_OUTLINE = "sub_outline"
+        private const val KEY_SUB_MARGIN = "sub_margin"
     }
 }
